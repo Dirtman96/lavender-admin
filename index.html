@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Lavender Admin</title>
+  <meta name="theme-color" content="#7c3aed" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" href="icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="boot" class="boot"><div class="spinner"></div></div>
+  <main id="auth" class="auth" hidden></main>
+  <div id="app" class="app" hidden>
+    <aside class="side" id="side"></aside>
+    <section class="main" id="view" aria-live="polite"></section>
+    <nav class="tabbar" id="tabbar" aria-label="Main"></nav>
+  </div>
+  <div id="modal-root"></div>
+  <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

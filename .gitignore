@@ -1,0 +1,4 @@
+.test-login
+node_modules/
+claude-build.log
+.surge/
