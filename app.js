@@ -11,8 +11,13 @@ const state = {
   user: null, workspaceId: null, displayName: '',
   clients: [], requests: [], quotes: [], approvals: [], tasks: [], todayLog: [],
   apFilter: 'all', rqClient: 'all', rqCategory: 'all', quoteReq: null, calClient: 'all',
+  calView: loadCalView(), calCursor: new Date(new Date().getFullYear(), new Date().getMonth(), 1), calSelected: null,
   loaded: false,
 };
+
+function loadCalView() {
+  try { const v = localStorage.getItem('lavender.calView'); return v === 'list' || v === 'calendar' ? v : 'calendar'; } catch { return 'calendar'; }
+}
 
 const CATEGORIES = {
   maintenance: 'Maintenance', quotes: 'Quotes', records: 'Records', filings: 'Filings',
@@ -211,7 +216,7 @@ function showOnly(which) {
   $('#auth').hidden = which !== 'auth';
   $('#app').hidden = which !== 'app';
 }
-const authBrand = () => h('div', { class: 'brand' }, h('img', { src: 'icon.svg', alt: '' }), 'Lavender Admin');
+const authBrand = () => h('div', { class: 'auth-brand' }, h('img', { src: 'assets/logo.svg', alt: 'Lavender Condo Support Services' }), h('div', { class: 'auth-sub' }, 'Admin'));
 
 function renderLogin() {
   showOnly('auth');
@@ -297,7 +302,7 @@ function renderChrome() {
     return h('a', { class: cls + (cur === n[0] ? ' active' : ''), href: '#/' + n[0], 'aria-current': cur === n[0] ? 'page' : null },
       h('span', { class: 'ico' }, n[1]), h('span', {}, n[2]), badge);
   };
-  $('#side').replaceChildren(h('div', { class: 'brand' }, h('img', { src: 'icon.svg', alt: '' }), 'Lavender'), ...NAV.slice(0, 5).map((n) => link(n, "nav-item")), h('div', { class: 'spacer' }), link(NAV[5], 'nav-item'));
+  $('#side').replaceChildren(h('div', { class: 'brand' }, h('img', { src: 'assets/logo-mark.svg', alt: '' }), 'Lavender'), ...NAV.slice(0, 5).map((n) => link(n, "nav-item")), h('div', { class: 'spacer' }), link(NAV[5], 'nav-item'));
   $('#tabbar').replaceChildren(...NAV.map((n) => link(n, 'tab')));
 }
 
@@ -591,39 +596,190 @@ async function sendQuotesForApproval(req, qs) {
 }
 
 /* ================= View: Calendar ================= */
+const pad2 = (n) => String(n).padStart(2, '0');
+const dKey = (y, m, d) => `${y}-${pad2(m)}-${pad2(d)}`;
+const keyToDate = (k) => new Date(k + 'T00:00:00');
+const longDay = (k) => keyToDate(k).toLocaleDateString('en-CA', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+const shortDay = (k) => keyToDate(k).toLocaleDateString('en-CA', { weekday: 'short', month: 'short', day: 'numeric' });
+const validKey = (k) => { const [y, m, d] = k.split('-').map(Number); const dt = new Date(y, m - 1, d); return dt.getMonth() === m - 1 && dt.getDate() === d; };
+const rerender = () => { const y = window.scrollY; renderView(); window.scrollTo(0, y); };
+
+/** Every dated thing the calendar can show for the given years, honouring the client filter. */
+function calItems(years) {
+  const out = [];
+  const seen = new Set();
+  const push = (it) => { const k = `${it.kind}:${it.id}:${it.date}`; if (!seen.has(k)) { seen.add(k); out.push(it); } };
+  const wanted = (cid) => state.calClient === 'all' || cid === state.calClient;
+  for (const t of state.tasks) {
+    if (!wanted(t.client_id)) continue;
+    const base = { kind: 'task', id: t.id, title: t.title, client_id: t.client_id, status: t.status, vendor: t.vendor, ref: t, closed: t.status === 'done' || t.status === 'skipped' };
+    if (t.due_date) {
+      push({ ...base, date: t.due_date, until: t.due_date, origin: t.due_date });
+      if (t.recurrence === 'annual') {
+        const [, mm, dd] = t.due_date.split('-');
+        years.forEach((y) => { const k = `${y}-${mm}-${dd}`; if (validKey(k)) push({ ...base, date: k, until: k, origin: t.due_date }); });
+      }
+    } else {
+      years.forEach((y) => push({ ...base, date: dKey(y, t.month, 1), until: dKey(y, t.month, new Date(y, t.month, 0).getDate()), monthLevel: true, origin: '' }));
+    }
+  }
+  for (const r of state.requests) {
+    if (!r.due_date || !wanted(r.client_id)) continue;
+    push({ kind: 'request', id: r.id, title: r.title, client_id: r.client_id, status: r.status, ref: r, date: r.due_date, until: r.due_date, origin: r.due_date, closed: r.status === 'done' });
+  }
+  return out;
+}
+
+const itemStatusLabel = (it) => (it.kind === 'task' ? TASK_STATUS[it.status] : STATUSES[it.status]) || it.status;
+const itemPillClass = (it) => (it.status === 'done' ? 'green' : it.status === 'skipped' || it.kind === 'request' ? 'gray' : '');
+const itemWhen = (it) => (it.monthLevel ? `All of ${MONTHS[keyToDate(it.date).getMonth()]}` : shortDay(it.date));
+
+/** Overdue = dated items whose due date has passed (not month-level annual planning). Upcoming excludes done/skipped. */
+function calUpcoming(throughYear) {
+  const today = todayStr();
+  const y = new Date().getFullYear();
+  const all = calItems([y - 1, y, y + 1]);
+  const lastMissed = new Map();
+  const up = [];
+  for (const it of all) {
+    if (it.closed) continue;
+    if (it.until >= today) {
+      if (it.date <= `${throughYear}-12-31`) up.push({ ...it, sort: it.date < today ? today : it.date });
+      continue;
+    }
+    if (it.monthLevel) continue; // annual month tasks are planning items, not overdue
+    if (it.origin && it.date < it.origin) continue;
+    const key = it.kind + it.id;
+    if (!lastMissed.has(key) || lastMissed.get(key).date < it.date) lastMissed.set(key, it);
+  }
+  const byDate = (a, b) => (a.sort || a.date).localeCompare(b.sort || b.date) || a.title.localeCompare(b.title);
+  return { overdue: [...lastMissed.values()].sort(byDate), upcoming: up.sort(byDate) };
+}
+
+function selectDay(key) {
+  state.calSelected = key;
+  const d = keyToDate(key);
+  state.calCursor = new Date(d.getFullYear(), d.getMonth(), 1);
+}
+function openItem(it) {
+  if (it.kind === 'task') openTaskForm(it.ref);
+  else toast(`Request: ${it.title}`, { action: { label: 'Open requests', fn: () => { location.hash = '#/requests'; } } });
+}
+function pickItem(it) { selectDay(it.date); rerender(); openItem(it); }
+
+function itemRow(it, { when = false } = {}) {
+  const c = clientOf(it.client_id);
+  return h('button', { class: 'up-row', type: 'button', onclick: () => pickItem(it) },
+    when ? h('span', { class: 'up-when' }, itemWhen(it)) : null,
+    h('span', { class: 'up-main' },
+      h('span', { class: 'up-title' }, it.title),
+      h('span', { class: 'up-meta' }, clientDot(c), c ? c.name : 'No client', it.vendor ? ` · ${it.vendor}` : '', it.monthLevel && !when ? ' · All month' : '')),
+    it.kind === 'request' ? h('span', { class: 'pill gray' }, 'Request') : null,
+    h('span', { class: 'pill ' + itemPillClass(it) }, itemStatusLabel(it)));
+}
+
+function setCalView(v) {
+  state.calView = v;
+  try { localStorage.setItem('lavender.calView', v); } catch { /* storage blocked */ }
+  renderView();
+}
+
 function viewCalendar() {
-  const root = h('div', {}, header('Maintenance calendar', 'Annual tasks by month.', h('button', { class: 'btn primary', onclick: () => openTaskForm() }, '+ Add task')));
+  const seg = (v, label) => h('button', { class: 'seg-btn' + (state.calView === v ? ' on' : ''), type: 'button', 'aria-pressed': String(state.calView === v), onclick: () => setCalView(v) }, label);
+  const root = h('div', {}, header('Maintenance calendar', 'Tasks and request due dates.',
+    h('div', { class: 'seg', role: 'group', 'aria-label': 'Calendar view' }, seg('calendar', 'Calendar'), seg('list', 'List')),
+    h('button', { class: 'btn primary', onclick: () => openTaskForm() }, '+ Add task')));
   root.append(h('div', { class: 'chips' },
     h('button', { class: 'chip' + (state.calClient === 'all' ? ' on' : ''), onclick: () => { state.calClient = 'all'; renderView(); } }, 'All clients'),
     state.clients.map((c) => h('button', { class: 'chip' + (state.calClient === c.id ? ' on' : ''), onclick: () => { state.calClient = c.id; renderView(); } }, clientDot(c), c.name))));
-  root.append(h('div', { class: 'legend' }, optsFrom(TASK_STATUS).map(([k, v]) => h('span', { class: 'task ' + k, style: { width: 'auto', minHeight: 0, margin: 0, padding: '2px 10px', borderRadius: '99px', fontSize: '12px' } }, v))));
-  const nowM = new Date().getMonth() + 1;
-  const tasks = state.tasks.filter((t) => state.calClient === 'all' || t.client_id === state.calClient);
-  root.append(h('div', { class: 'months' }, MONTHS.map((name, i) => {
-    const m = i + 1;
-    const mt = tasks.filter((t) => t.month === m);
-    return h('section', { class: 'card month' + (m === nowM ? ' now' : '') }, h('h3', {}, name, m === nowM ? h('span', { class: 'pill' }, 'This month') : null),
-      mt.map((t) => h('button', { class: 'task ' + t.status, onclick: () => openTaskForm(t) }, state.calClient === 'all' ? clientDot(clientOf(t.client_id)) : null, h('span', {}, t.title))),
-      mt.length ? null : h('span', { class: 'muted', style: { fontSize: '13px' } }, '—'));
-  })));
+  root.append(h('div', { class: 'legend' }, optsFrom(TASK_STATUS).map(([k, v]) => h('span', { class: 'cal-chip task ' + k }, v)), h('span', { class: 'cal-chip task req' }, 'Request due')));
+  root.append(state.calView === 'list' ? calList() : h('div', { class: 'cal-layout' }, h('div', { class: 'cal-main' }, calMonth(), calDayPanel()), calSidebar()));
   return root;
+}
+
+function calMonth() {
+  const cur = state.calCursor;
+  const y = cur.getFullYear(); const m = cur.getMonth();
+  const today = todayStr();
+  const first = new Date(y, m, 1);
+  const start = new Date(y, m, 1 - first.getDay());
+  const weeks = Math.ceil((first.getDay() + new Date(y, m + 1, 0).getDate()) / 7);
+  const items = calItems([y - 1, y, y + 1]);
+  const byDay = new Map();
+  items.forEach((it) => { if (!byDay.has(it.date)) byDay.set(it.date, []); byDay.get(it.date).push(it); });
+  const go = (delta) => { state.calCursor = new Date(y, m + delta, 1); rerender(); };
+
+  const nav = h('div', { class: 'cal-nav' },
+    h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Previous month', onclick: () => go(-1) }, '‹'),
+    h('h2', { class: 'cal-title', 'aria-live': 'polite' }, `${MONTHS[m]} ${y}`),
+    h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Next month', onclick: () => go(1) }, '›'),
+    h('button', { class: 'btn sm', type: 'button', onclick: () => { selectDay(today); rerender(); } }, 'Today'));
+
+  const grid = h('div', { class: 'cal-grid', role: 'grid', 'aria-label': `${MONTHS[m]} ${y}` },
+    ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => h('div', { class: 'cal-dow', role: 'columnheader' }, h('span', { class: 'long' }, d), h('span', { class: 'short', 'aria-hidden': 'true' }, d[0]))));
+  for (let i = 0; i < weeks * 7; i++) {
+    const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
+    const key = dKey(d.getFullYear(), d.getMonth() + 1, d.getDate());
+    const list = (byDay.get(key) || []).sort((a, b) => a.kind.localeCompare(b.kind) || a.title.localeCompare(b.title));
+    const out = d.getMonth() !== m;
+    const label = `${longDay(key)}${list.length ? `, ${list.length} item${list.length === 1 ? '' : 's'}` : ''}`;
+    grid.append(h('div', {
+      class: 'cal-cell' + (out ? ' out' : '') + (key === state.calSelected ? ' sel' : ''), role: 'gridcell', onclick: () => { selectDay(key); rerender(); },
+    },
+    h('button', { class: 'cal-num' + (key === today ? ' today' : ''), type: 'button', 'aria-label': label, 'aria-pressed': String(key === state.calSelected), 'aria-current': key === today ? 'date' : null, onclick: (e) => { e.stopPropagation(); selectDay(key); rerender(); } }, d.getDate()),
+    list.slice(0, 3).map((it) => h('span', { class: 'cal-chip task ' + (it.kind === 'request' ? 'req' : it.status), title: `${it.kind === 'request' ? 'Request: ' : ''}${it.title}${it.monthLevel ? ' (all month)' : ''}` }, it.title)),
+    list.length > 3 ? h('span', { class: 'cal-more' }, `+${list.length - 3} more`) : null));
+  }
+  return h('section', { class: 'card cal-card' }, nav, grid);
+}
+
+function calDayPanel() {
+  const key = state.calSelected;
+  if (!key) return h('section', { class: 'card day-panel' }, h('p', { class: 'muted' }, 'Tap a day to see its items.'));
+  const items = calItems([keyToDate(key).getFullYear()]).filter((it) => it.date === key);
+  return h('section', { class: 'card day-panel', 'aria-label': 'Selected day' }, h('h3', {}, longDay(key)),
+    items.length ? h('div', { class: 'up-list' }, items.map((it) => itemRow(it))) : h('p', { class: 'muted' }, 'No items on this date.'));
+}
+
+function calSidebar() {
+  const { overdue, upcoming } = calUpcoming(new Date().getFullYear() + 1);
+  const side = h('aside', { class: 'card cal-side' }, h('h3', {}, 'Upcoming'));
+  if (overdue.length) side.append(h('div', { class: 'group-h red sm' }, 'Overdue'), h('div', { class: 'up-list' }, overdue.slice(0, 5).map((it) => itemRow(it, { when: true }))));
+  if (!upcoming.length) { side.append(h('p', { class: 'muted' }, 'No upcoming items.')); return side; }
+  const groups = new Map();
+  upcoming.slice(0, 12).forEach((it) => { if (!groups.has(it.sort)) groups.set(it.sort, []); groups.get(it.sort).push(it); });
+  for (const [k, list] of groups) side.append(h('div', { class: 'group-h sm' }, k === todayStr() ? `Today · ${shortDay(k)}` : shortDay(k)), h('div', { class: 'up-list' }, list.map((it) => itemRow(it))));
+  return side;
+}
+
+function calList() {
+  const { overdue, upcoming } = calUpcoming(new Date().getFullYear() + 1);
+  const wrap = h('div', { class: 'cal-list' });
+  if (!overdue.length && !upcoming.length) return h('div', { class: 'empty' }, h('h2', {}, 'Nothing upcoming'), h('p', {}, 'Add a task or give a request a due date.'));
+  if (overdue.length) wrap.append(h('div', { class: 'group-h red' }, `Overdue (${overdue.length})`), h('div', { class: 'up-list card' }, overdue.map((it) => itemRow(it, { when: true }))));
+  const groups = new Map();
+  upcoming.forEach((it) => { const d = keyToDate(it.sort); const k = `${MONTHS[d.getMonth()]} ${d.getFullYear()}`; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(it); });
+  for (const [k, list] of groups) wrap.append(h('div', { class: 'group-h' }, k), h('div', { class: 'up-list card' }, list.map((it) => itemRow(it, { when: true }))));
+  return wrap;
 }
 
 function openTaskForm(t) {
   const defClient = state.calClient !== 'all' ? state.calClient : state.clients[0]?.id;
   openForm({
-    title: t ? 'Edit task' : 'Add task', values: t || { client_id: defClient, month: new Date().getMonth() + 1, status: 'scheduled', category: 'maintenance' },
+    title: t ? 'Edit task' : 'Add task', values: t || { client_id: defClient, month: state.calCursor.getMonth() + 1, status: 'scheduled', category: 'maintenance', due_date: state.calSelected || '' },
     fields: [
       { name: 'title', label: 'Title', required: true },
       { name: 'client_id', label: 'Client', type: 'select', options: clientOptions() },
       { name: 'month', label: 'Month', type: 'select', options: MONTHS.map((m, i) => [i + 1, m]), half: true },
+      { name: 'due_date', label: 'Due date (optional)', type: 'date', half: true },
       { name: 'status', label: 'Status', type: 'select', options: optsFrom(TASK_STATUS), half: true },
-      { name: 'category', label: 'Category', half: true }, { name: 'vendor', label: 'Vendor', half: true },
+      { name: 'category', label: 'Category', half: true }, { name: 'vendor', label: 'Vendor' },
       { name: 'notes', label: 'Notes', type: 'textarea' },
     ],
     onSubmit: (v) => done(async () => {
       if (!v.client_id) { toast('Add a client first.', { error: true }); throw new Error('no client'); }
-      const f = { ...v, month: Number(v.month), vendor: nullIfEmpty(v.vendor), notes: nullIfEmpty(v.notes), category: nullIfEmpty(v.category) };
+      const due = nullIfEmpty(v.due_date);
+      const f = { ...v, due_date: due, month: due ? Number(due.slice(5, 7)) : Number(v.month), vendor: nullIfEmpty(v.vendor), notes: nullIfEmpty(v.notes), category: nullIfEmpty(v.category) };
       if (t) await updateTask(t.id, f); else await createTask(f);
       toast('Task saved.'); await refresh();
     }),

@@ -2,3 +2,8 @@
 node_modules/
 claude-build.log
 .surge/
+
+claude-v2.log
+claude-build.log
+SPEC-v2.md
+.test-login

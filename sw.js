@@ -1,6 +1,8 @@
 // Minimal service worker: caches the app shell, network-first. Never touches Supabase/API calls.
-const CACHE = 'lavender-shell-v1';
-const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'config.js', 'icon.svg', 'manifest.webmanifest'];
+const CACHE = 'lavender-shell-v2';
+const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'config.js', 'icon.svg', 'manifest.webmanifest',
+  'assets/logo.svg', 'assets/logo-mark.svg', 'assets/icon-192.png', 'assets/icon-512.png', 'assets/favicon-32.png',
+  'apple-touch-icon.png', 'favicon.svg'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).catch(() => {}));
